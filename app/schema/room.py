@@ -1,6 +1,7 @@
 from enum import Enum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field,field_validator
 from app.schema.player import PlayerData
+from app.model.player import PlayerRole
 
 
 class RoomCategory(str, Enum):
@@ -32,12 +33,37 @@ class CreateRoomRequest(BaseModel):
     player_name: str = Field(min_length=2, max_length=30)
     configuration: RoomConfiguration
     socket_id: str | None = None
+    role: PlayerRole | None = None
 
 
 class JoinRoomRequest(BaseModel):
     player_name: str = Field(min_length=2, max_length=30)
     code: str
     socket_id: str | None = None
+    role: PlayerRole | None = None
+
+
+
+class LeaveRoomRequest(BaseModel):
+    player_id: int
+
+
+class UpdateSettingsRequest(BaseModel):
+    category: RoomCategory | None = None
+    difficulty: Difficulty | None = None
+    max_players: int | None = Field(default=None, ge=2, le=20)
+    code: str | None = Field(default=None, max_length=10)
+
+    @field_validator("code")
+    @classmethod
+    def clean_code(cls, v: str | None) -> str | None:
+        if v is not None:
+            v = v.strip().upper()
+
+            if not v:
+                raise ValueError("Room code cannot be empty")
+
+        return v
 
 
 class RoomData(BaseModel):

@@ -4,7 +4,8 @@ import socketio
 from app.db.database import SessionLocal, settings
 from app.model.player import Player
 from app.model.room import Room
-
+from pydantic import ValidationError
+from app.schema.response import ok,fail
 logger = logging.getLogger(__name__)
 logging.basicConfig(
     level=logging.INFO,
@@ -168,3 +169,248 @@ async def handle_player_associate(sid, data):
     except Exception as exc:
         logger.error("Failed to associate socket in player.associate: %s", exc)
         return {"success": False, "message": str(exc)}
+
+
+@sio.on("room.set_role")
+async def handle_set_role(sid, data):
+    """Update a player's role (artists / guessers) and broadcast to the room."""
+    logger.info("room.set_role received from sid=%s with data=%s", sid, data)
+    if not isinstance(data, dict):
+        return {"success": False, "message": "Invalid payload"}
+
+    room_code = data.get("code") or data.get("room_code")
+    player_id = data.get("player_id")
+    role = data.get("role")
+    ready = data.get("ready")
+
+    if not room_code or not player_id or not role:
+        return {"success": False, "message": "code, player_id, and role are required"}
+
+    room_code = str(room_code).strip().upper()
+    await enter_room_safe(sid, room_code)
+
+    from app.service.room_service import update_player_role, build_player_data
+
+    try:
+        with SessionLocal() as db:
+            room, players = update_player_role(db, room_code, int(player_id), str(role), ready)
+            player_schemas = [
+                build_player_data(p, room.configuration).model_dump(mode="json")
+                for p in players
+            ]
+            updated_player = next((p for p in player_schemas if p["id"] == int(player_id)), None)
+
+            await emit_to_room(
+                room.code,
+                "room.player_updated",
+                {
+                    "player": updated_player,
+                    "players": player_schemas,
+                    "room_code": room.code,
+                },
+            )
+            return {"success": True, "players": player_schemas}
+    except Exception as exc:
+        logger.error("Failed to update player role: %s", exc)
+        return {"success": False, "message": str(exc)}
+
+
+@sio.on("room.set_ready")
+async def handle_set_ready(sid, data):
+    """Update a player's ready state and broadcast to the room."""
+    logger.info("room.set_ready received from sid=%s with data=%s", sid, data)
+    if not isinstance(data, dict):
+        return {"success": False, "message": "Invalid payload"}
+
+    room_code = data.get("code") or data.get("room_code")
+    player_id = data.get("player_id")
+    ready = data.get("ready")
+
+    if not room_code or not player_id or ready is None:
+        return {"success": False, "message": "code, player_id, and ready are required"}
+
+    room_code = str(room_code).strip().upper()
+    await enter_room_safe(sid, room_code)
+
+    from app.service.room_service import update_player_ready, build_player_data
+
+    try:
+        with SessionLocal() as db:
+            room, players = update_player_ready(db, room_code, int(player_id), bool(ready))
+            player_schemas = [
+                build_player_data(p, room.configuration).model_dump(mode="json")
+                for p in players
+            ]
+            updated_player = next((p for p in player_schemas if p["id"] == int(player_id)), None)
+
+            await emit_to_room(
+                room.code,
+                "room.player_updated",
+                {
+                    "player": updated_player,
+                    "players": player_schemas,
+                    "room_code": room.code,
+                },
+            )
+            return {"success": True, "players": player_schemas}
+    except Exception as exc:
+        logger.error("Failed to update player ready state: %s", exc)
+        return {"success": False, "message": str(exc)}
+
+
+@sio.on("room.update_settings")
+async def handle_update_settings(sid, data):
+    from app.schema.room import UpdateSettingsRequest, RoomConfiguration
+
+    """Host updates room settings (category, difficulty, max_players) and broadcast."""
+    logger.info("room.update_settings received from sid=%s with data=%s", sid, data)
+    try:
+        request=UpdateSettingsRequest.model_validate(data)
+    except ValidationError as e:
+         logger.warning("Validation failed on room.update_settings from sid=%s: %s", sid, e.errors())
+         return fail("Update Settings Validation error",e.errors())
+ 
+    room_code = request.code
+    if room_code is None:
+        return fail("Room Code cannot be null")
+
+    await enter_room_safe(sid, room_code)
+
+    from app.service.room_service import update_room_settings, build_player_data
+    from app.service.player_service import get_player_by_sid
+    try:
+        
+        with SessionLocal() as db:
+            player_details = get_player_by_sid(db, sid)
+            if not player_details or player_details.room_code != room_code:
+                return fail("Player not found in this room")
+            if not player_details.is_host:
+                return fail("Only the host can change room settings")
+            if player_details.ready:
+                return fail("Cannot change settings while marked ready. Unready first.")
+            room, players = update_room_settings(db, room_code, request)
+            player_schemas = [
+                build_player_data(p, room.configuration).model_dump(mode="json")
+                for p in players
+            ]
+            room_config = RoomConfiguration.model_validate(room.configuration)
+
+            await emit_to_room(
+                room.code,
+                "room.settings_updated",
+                {
+                    "room_code": room.code,
+                    "configuration": room_config.model_dump(mode="json"),
+                    "players": player_schemas,
+                },
+            )
+            return ok("Settings updated successfully", room_config.model_dump(mode="json")) 
+    except Exception as exc:
+        logger.error("Failed to update room settings: %s", exc)
+        return fail(str(exc))
+
+
+@sio.on("room.sync")
+async def handle_room_sync(sid, data):
+    """Full room sync requested by a client."""
+    logger.info("room.sync received from sid=%s with data=%s", sid, data)
+    if not isinstance(data, dict):
+        return {"success": False, "message": "Invalid payload"}
+
+    room_code = data.get("code") or data.get("room_code")
+    player_id = data.get("player_id")
+
+    if not room_code:
+        return {"success": False, "message": "Room code is required"}
+
+    from app.service.room_service import get_room_with_players, build_player_data
+    from app.schema.room import RoomConfiguration
+
+    room_code = str(room_code).strip().upper()
+    await enter_room_safe(sid, room_code)
+
+    try:
+        with SessionLocal() as db:
+            result = get_room_with_players(db, room_code)
+            if not result:
+                return {"success": False, "message": "Room not found"}
+
+            room, players = result
+            if player_id:
+                player = db.query(Player).filter(Player.id == player_id).first()
+                if player:
+                    player.sid = sid
+                    player.connected = True
+                    player.disconnected_at = None
+                    db.commit()
+
+            player_schemas = [
+                build_player_data(p, room.configuration).model_dump(mode="json")
+                for p in players
+            ]
+            room_config = RoomConfiguration.model_validate(room.configuration)
+
+            sync_payload = {
+                "id": room.id,
+                "code": room.code,
+                "configuration": room_config.model_dump(mode="json"),
+                "players": player_schemas,
+            }
+
+            await sio.emit("room.synced", sync_payload, to=sid)
+            return {"success": True, "data": sync_payload}
+    except Exception as exc:
+        logger.error("Failed to sync room: %s", exc)
+        return {"success": False, "message": str(exc)}
+
+
+@sio.on("room.leave")
+async def handle_room_leave(sid, data):
+    """Socket event for leaving a room channel."""
+    logger.info("room.leave received from sid=%s with data=%s", sid, data)
+    if not isinstance(data, dict):
+        return {"success": False, "message": "Invalid payload"}
+
+    room_code = data.get("code") or data.get("room_code")
+    player_id = data.get("player_id")
+
+    if not room_code:
+        return {"success": False, "message": "Room code is required"}
+
+    room_code = str(room_code).strip().upper()
+    try:
+        await sio.leave_room(sid, room_code)
+    except Exception as exc:
+        logger.warning("Could not remove socket %s from room %s: %s", sid, room_code, exc)
+
+    if player_id:
+        from app.service.room_service import leave_room, build_player_data
+        try:
+            with SessionLocal() as db:
+                room, player, remaining = leave_room(db, room_code, int(player_id))
+                if player:
+                    remaining_schemas = []
+                    if room:
+                        remaining_schemas = [
+                            build_player_data(p, room.configuration).model_dump(mode="json")
+                            for p in remaining
+                        ]
+
+                    await emit_to_room(
+                        room_code,
+                        "room.player_left",
+                        {
+                            "player_id": player.id,
+                            "name": player.name,
+                            "room_code": room_code,
+                            "players": remaining_schemas,
+                        },
+                    )
+        except Exception as exc:
+            logger.error("Failed to process leave_room for player %s: %s", player_id, exc)
+
+    return {"success": True, "room_code": room_code}
+
+# @sio.on("room.ready")
+# async def handle_room_ready(sid,data):
+#     logger.info("room.ready received from sid=%s with data=%s", sid, data)
