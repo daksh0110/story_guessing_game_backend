@@ -1,10 +1,13 @@
 from datetime import datetime
-
+from enum import Enum
 from sqlalchemy import DateTime, String, func,Boolean,ForeignKey
+from sqlalchemy import Enum as SQLEnum, Boolean
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
-
+class PlayerRole(str, Enum):
+    ARTISTS = "artists"
+    GUESSERS = "guessers"
 
 class Player(Base):
     __tablename__ = "players"
@@ -31,6 +34,16 @@ class Player(Base):
     )
     sid:Mapped[str]=mapped_column(String(100),nullable=True)
     is_host: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+    role: Mapped[PlayerRole] = mapped_column(
+        SQLEnum(PlayerRole, native_enum=False, length=20),
+        default=PlayerRole.GUESSERS,
+        nullable=False,
+    )
+    ready: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
         nullable=False,

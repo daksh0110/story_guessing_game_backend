@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 from app.model.player import Player
+from app.model.room import Room
 
+from app.schema.player import PlayerDetailsBySID
 
 def create_player(db: Session, player: Player) -> Player:
     """Create and return a player."""
@@ -65,3 +67,26 @@ def disconnect_player_by_sid(
     except Exception:
         db.rollback()
         raise
+
+def get_player_by_sid(
+        db:Session,
+        socket_id: str,
+) -> PlayerDetailsBySID |None:
+    '''get player by socket id '''
+    player = db.query(Player).filter(Player.sid == socket_id).first()
+    if not player:
+        return None
+    room =db.query(Room).filter(Room.id ==player.room_id).first()
+    if not room:
+        return None
+    return PlayerDetailsBySID(
+        room_id=room.id,
+        room_code=room.code,
+        connected=player.connected,
+        is_host=player.is_host,
+        name=player.name,
+        ready=player.ready,
+        role=player.role
+    )
+
+    
