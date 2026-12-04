@@ -1,11 +1,15 @@
+from app.schema.response import ApiResponse
+from app.schema.room import StartGameData, StartGameResponseData
 import logging
 from datetime import datetime, timezone
 import socketio
 from app.db.database import SessionLocal, settings
-from app.model.player import Player
+from app.model.player import Player, PlayerRole
 from app.model.room import Room
 from pydantic import ValidationError
-from app.schema.response import ok,fail
+from app.schema.response import ok, fail
+import app.service.room_service as RoomService
+
 logger = logging.getLogger(__name__)
 logging.basicConfig(
     level=logging.INFO,
@@ -118,7 +122,9 @@ async def handle_room_join(sid, data):
                         "sid": player.sid,
                     }
         except Exception as exc:
-            logger.error("Failed to associate player_id %s with sid %s: %s", player_id, sid, exc)
+            logger.error(
+                "Failed to associate player_id %s with sid %s: %s", player_id, sid, exc
+            )
 
     if updated_player:
         await emit_to_room(
@@ -193,12 +199,16 @@ async def handle_set_role(sid, data):
 
     try:
         with SessionLocal() as db:
-            room, players = update_player_role(db, room_code, int(player_id), str(role), ready)
+            room, players = update_player_role(
+                db, room_code, int(player_id), str(role), ready
+            )
             player_schemas = [
                 build_player_data(p, room.configuration).model_dump(mode="json")
                 for p in players
             ]
-            updated_player = next((p for p in player_schemas if p["id"] == int(player_id)), None)
+            updated_player = next(
+                (p for p in player_schemas if p["id"] == int(player_id)), None
+            )
 
             await emit_to_room(
                 room.code,
@@ -236,12 +246,16 @@ async def handle_set_ready(sid, data):
 
     try:
         with SessionLocal() as db:
-            room, players = update_player_ready(db, room_code, int(player_id), bool(ready))
+            room, players = update_player_ready(
+                db, room_code, int(player_id), bool(ready)
+            )
             player_schemas = [
                 build_player_data(p, room.configuration).model_dump(mode="json")
                 for p in players
             ]
-            updated_player = next((p for p in player_schemas if p["id"] == int(player_id)), None)
+            updated_player = next(
+                (p for p in player_schemas if p["id"] == int(player_id)), None
+            )
 
             await emit_to_room(
                 room.code,
@@ -265,11 +279,13 @@ async def handle_update_settings(sid, data):
     """Host updates room settings (category, difficulty, max_players) and broadcast."""
     logger.info("room.update_settings received from sid=%s with data=%s", sid, data)
     try:
-        request=UpdateSettingsRequest.model_validate(data)
+        request = UpdateSettingsRequest.model_validate(data)
     except ValidationError as e:
-         logger.warning("Validation failed on room.update_settings from sid=%s: %s", sid, e.errors())
-         return fail("Update Settings Validation error",e.errors())
- 
+        logger.warning(
+            "Validation failed on room.update_settings from sid=%s: %s", sid, e.errors()
+        )
+        return fail("Update Settings Validation error", e.errors())
+
     room_code = request.code
     if room_code is None:
         return fail("Room Code cannot be null")
@@ -278,8 +294,9 @@ async def handle_update_settings(sid, data):
 
     from app.service.room_service import update_room_settings, build_player_data
     from app.service.player_service import get_player_by_sid
+
     try:
-        
+
         with SessionLocal() as db:
             player_details = get_player_by_sid(db, sid)
             if not player_details or player_details.room_code != room_code:
@@ -304,7 +321,9 @@ async def handle_update_settings(sid, data):
                     "players": player_schemas,
                 },
             )
-            return ok("Settings updated successfully", room_config.model_dump(mode="json")) 
+            return ok(
+                "Settings updated successfully", room_config.model_dump(mode="json")
+            )
     except Exception as exc:
         logger.error("Failed to update room settings: %s", exc)
         return fail(str(exc))
@@ -381,10 +400,13 @@ async def handle_room_leave(sid, data):
     try:
         await sio.leave_room(sid, room_code)
     except Exception as exc:
-        logger.warning("Could not remove socket %s from room %s: %s", sid, room_code, exc)
+        logger.warning(
+            "Could not remove socket %s from room %s: %s", sid, room_code, exc
+        )
 
     if player_id:
         from app.service.room_service import leave_room, build_player_data
+
         try:
             with SessionLocal() as db:
                 room, player, remaining = leave_room(db, room_code, int(player_id))
@@ -392,7 +414,9 @@ async def handle_room_leave(sid, data):
                     remaining_schemas = []
                     if room:
                         remaining_schemas = [
-                            build_player_data(p, room.configuration).model_dump(mode="json")
+                            build_player_data(p, room.configuration).model_dump(
+                                mode="json"
+                            )
                             for p in remaining
                         ]
 
@@ -407,10 +431,90 @@ async def handle_room_leave(sid, data):
                         },
                     )
         except Exception as exc:
-            logger.error("Failed to process leave_room for player %s: %s", player_id, exc)
+            logger.error(
+                "Failed to process leave_room for player %s: %s", player_id, exc
+            )
 
     return {"success": True, "room_code": room_code}
 
-# @sio.on("room.ready")
-# async def handle_room_ready(sid,data):
-#     logger.info("room.ready received from sid=%s with data=%s", sid, data)
+
+@sio.on("room.start_game")
+async def handle_start_game(sid, data):
+    logger.info("room.start_game received from sid=%s with data=%s", sid, data)
+    from app.schema.room import startGame
+
+    try:
+        request = startGame.model_validate(data)
+    except ValidationError as e:
+        logger.warning(
+            "Validation failed on room.start_game from sid=%s: %s", sid, e.errors()
+        )
+        return fail("Start game validation error", e.errors())
+
+    room_code = request.code
+    if room_code is None:
+        return fail("Room Code is required")
+
+    await enter_room_safe(sid, room_code)
+
+    try:
+        with SessionLocal() as db:
+            response: ApiResponse[StartGameResponseData] = RoomService.start_game(
+                db, sid, room_code
+            )
+            if not response.get("success"):
+                return response
+            data = response.get("data") or {}
+            game_data = data.get("game") or {}
+            round_players = data.get("round_players") or []
+            logger.error(f"response error: {response}")
+            await emit_to_room(room_code, "room.game_started", game_data)
+
+            sid_by_player_id = {
+                p["id"]: p.get("sid") for p in game_data.get("players_data", [])
+            }
+            for rp in round_players:
+                player_sid = sid_by_player_id.get(rp.get("player_id"))
+                if not player_sid:
+                    continue
+
+                if rp.get("role") == PlayerRole.ARTISTS.value and rp.get("prompt"):
+                    await sio.emit(
+                        "player.scene_card",
+                        {"role": PlayerRole.ARTISTS.value, "prompt": rp["prompt"]},
+                        to=player_sid,
+                    )
+                else:
+                    await sio.emit(
+                        "player.scene_card",
+                        {"role": PlayerRole.GUESSERS.value, "prompt": None},
+                        to=player_sid,
+                    )
+
+            return ok(
+                message=response.get("message", "Game started successfully"),
+                data=game_data,
+            )
+    except Exception as exc:
+        logger.error("Failed to start game: %s", exc)
+        return fail(str(exc))
+
+
+@sio.on("drawing.event")
+async def handle_drawing_event(sid, data):
+    """Relay live drawing events to other players in the room without DB writes."""
+    if not isinstance(data, dict):
+        return
+
+    room_code = data.get("roomCode") or data.get("room_code")
+    if not room_code:
+        return
+
+    normalized_code = str(room_code).strip().upper()
+    await enter_room_safe(sid, normalized_code)
+    await sio.emit(
+        "drawing.event",
+        data,
+        room=normalized_code,
+        skip_sid=sid,
+    )

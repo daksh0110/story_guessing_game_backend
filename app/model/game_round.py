@@ -1,8 +1,14 @@
-from sqlalchemy import ForeignKey, Integer, String
+from datetime import datetime
+from sqlalchemy import ForeignKey, Integer, String,DateTime,Enum as SQLEnum
 from sqlalchemy.orm import Mapped, mapped_column
-
+from enum import Enum
 from app.db.database import Base
 
+class RoundStatus(str, Enum):
+    WAITING = "waiting" 
+    DRAWING = "drawing" 
+    GUESSING = "guessing" 
+    GALLERY = "gallery" 
 
 class GameRound(Base):
     __tablename__ = "game_rounds"
@@ -20,8 +26,18 @@ class GameRound(Base):
         nullable=False,
     )
 
-    status: Mapped[str] = mapped_column(
-        String(20),
-        default="waiting",
+    status: Mapped[RoundStatus] = mapped_column(
+        SQLEnum(RoundStatus,native_enum=False,length=20),
+        default=RoundStatus.WAITING,
+        nullable= False
+    )
+    
+    sentence: Mapped[str] = mapped_column(
+        String(255),
         nullable=False,
+    )
+
+    round_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
