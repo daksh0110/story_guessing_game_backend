@@ -9,6 +9,7 @@ class RoomStatus(str, Enum):
     LOBBY = "lobby"
     DRAWING = "drawing"
     GALLERY = "gallery"
+    GUESSING = "guessing"
 
 class Room(Base):
     __tablename__="rooms"

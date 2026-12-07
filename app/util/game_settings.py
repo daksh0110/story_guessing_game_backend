@@ -9,6 +9,8 @@ GAME_TIME_MS: dict[RoomDifficulty, int] = {
     RoomDifficulty.HARD: 60000,
 }
 
+GAME_GUESSING_TIME = 60000
+
 
 def get_game_time(difficulty: RoomDifficulty) -> timedelta:
     return timedelta(milliseconds=GAME_TIME_MS[difficulty])

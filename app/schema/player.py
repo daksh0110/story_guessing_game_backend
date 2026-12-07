@@ -2,6 +2,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 from app.model.player import PlayerRole
 
+
 class PlayerData(BaseModel):
     id: int
     name: str
@@ -51,3 +52,4 @@ class PlayerDetailsBySID(BaseModel):
     role: PlayerRole | None = None
     ready: bool = False
     room_code: str | None = Field(default=None, max_length=10)
+    player_id: int

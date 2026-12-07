@@ -41,3 +41,5 @@ class GameRound(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+
+    team_guess: Mapped[str | None] = mapped_column(String(255), nullable=True)

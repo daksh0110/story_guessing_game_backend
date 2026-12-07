@@ -1,3 +1,4 @@
+import asyncio
 from app.schema.room import StartGameResponseData
 from app.schema.game_round import CreateGameRound
 from app.service.game_round_service import start_round
@@ -347,7 +348,7 @@ def start_game(
             "id": rp.player_id,
             "name": player_by_id[rp.player_id].name,
             "role": rp.role,
-            "sid":player_by_id[rp.player_id].sid
+            "sid": player_by_id[rp.player_id].sid,
         }
         for rp in created_players
     ]
@@ -360,8 +361,7 @@ def start_game(
     )
 
     combined_data = StartGameResponseData(
-    game=response_data,
-    round_players=created_players
-)
+        game=response_data, round_players=created_players
+    )
 
     return ok(message="Game started successfully", data=combined_data)

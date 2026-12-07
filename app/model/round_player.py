@@ -1,6 +1,6 @@
 from app.model.player import PlayerRole
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy import ForeignKey, String, UniqueConstraint, Enum as SQLEnum
+from sqlalchemy import ForeignKey, String, UniqueConstraint, Enum as SQLEnum, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 from typing import Any
 
@@ -46,3 +46,5 @@ class RoundPlayer(Base):
         String(255),
         nullable=True,
     )
+
+    voted_for_player_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

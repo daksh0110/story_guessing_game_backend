@@ -1,11 +1,10 @@
-from app.service.round_player_service import switch_round_players, create_round_player
-from datetime import datetime, timezone
-from app.util.game_settings import GAME_TIME_MS, get_game_time
+from datetime import datetime, timezone, timedelta
+from app.util.game_settings import GAME_GUESSING_TIME, get_game_time
 from app.util.stories import pick_story_for_round
 from app.model.player import Player, PlayerRole
 from app.schema.room import RoomConfiguration
 from app.schema.response import fail
-from app.model.room import Room
+from app.model.room import Room, RoomStatus
 from app.schema.round_player import CreateRoundPlayer
 from sqlalchemy import func
 from app.model.game_round import GameRound, RoundStatus
@@ -19,6 +18,20 @@ def fetch_current_round(db: Session, round_id: int):
         raise ValueError("Round does not exist")
 
     return existing_round
+
+
+def fetch_last_round_from_room_id(db: Session, room_id: int) -> GameRound | None:
+    last_round = (
+        db.query(GameRound)
+        .filter(GameRound.room_id == room_id)
+        .order_by(GameRound.round_number.desc())
+        .first()
+    )
+
+    if last_round is None:
+        raise ValueError("No rounds exist for this room")
+
+    return last_round
 
 
 def create_game_round(db: Session, data: CreateGameRound):
@@ -49,6 +62,11 @@ def create_game_round(db: Session, data: CreateGameRound):
 
 
 def start_round(db: Session, round_details: CreateGameRound):
+    from app.service.round_player_service import (
+        switch_round_players,
+        create_round_player,
+    )
+
     try:
         room = db.query(Room).filter(Room.id == round_details.room_id).first()
 
@@ -73,20 +91,20 @@ def start_round(db: Session, round_details: CreateGameRound):
 
         # create round_players
         previous_round = (
-        db.query(GameRound)
-        .filter(
-            GameRound.room_id == room.id,
-            GameRound.round_number == game_round.round_number - 1,
+            db.query(GameRound)
+            .filter(
+                GameRound.room_id == room.id,
+                GameRound.round_number == game_round.round_number - 1,
+            )
+            .first()
         )
-        .first()
-)
 
         player_details = switch_round_players(
-        db,
-        round_id=game_round.id,
-        room_id=room.id,
-        previous_round_id=previous_round.id if previous_round else None,
-    )
+            db,
+            round_id=game_round.id,
+            room_id=room.id,
+            previous_round_id=previous_round.id if previous_round else None,
+        )
         drawers_details = [p for p in player_details if p.role == PlayerRole.ARTISTS]
 
         sentence, prompts = pick_story_for_round(
@@ -96,8 +114,7 @@ def start_round(db: Session, round_details: CreateGameRound):
         game_round.sentence = sentence
         for drawer, drawer_prompt in zip(drawers_details, prompts):
             drawer.prompt = drawer_prompt
-                    
-                
+
         created_players = []
         for p in player_details:
             created_players.append(create_round_player(db, p))
@@ -108,3 +125,29 @@ def start_round(db: Session, round_details: CreateGameRound):
     except Exception:
         db.rollback()
         raise
+
+
+def move_round_to_guessing(db: Session, room_code: str) -> datetime | None:
+    """Move active DRAWING round to GUESSING and return guess_ends_at."""
+    room = db.query(Room).filter(Room.code == room_code.strip().upper()).first()
+    if not room or room.status != RoomStatus.DRAWING:
+        return None
+
+    latest_round = (
+        db.query(GameRound)
+        .filter(GameRound.room_id == room.id)
+        .order_by(GameRound.round_number.desc())
+        .first()
+    )
+    if not latest_round or latest_round.status != RoundStatus.DRAWING:
+        return None
+
+    guess_ends_at = datetime.now(timezone.utc) + timedelta(
+        milliseconds=GAME_GUESSING_TIME
+    )
+    latest_round.status = RoundStatus.GUESSING
+    latest_round.round_ends_at = guess_ends_at
+    room.status = RoomStatus.GUESSING
+    db.commit()
+
+    return guess_ends_at

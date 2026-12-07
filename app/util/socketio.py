@@ -1,3 +1,5 @@
+from app.util.async_tasks import run_delay_timer
+import asyncio
 from app.schema.response import ApiResponse
 from app.schema.room import StartGameData, StartGameResponseData
 import logging
@@ -5,7 +7,7 @@ from datetime import datetime, timezone
 import socketio
 from app.db.database import SessionLocal, settings
 from app.model.player import Player, PlayerRole
-from app.model.room import Room
+from app.model.room import Room, RoomStatus
 from pydantic import ValidationError
 from app.schema.response import ok, fail
 import app.service.room_service as RoomService
@@ -24,6 +26,8 @@ sio = socketio.AsyncServer(
         if origin.strip()
     ],
 )
+
+room_timers: dict[str, asyncio.Task] = {}
 
 
 async def enter_room_safe(sid: str, room_code: str):
@@ -491,6 +495,14 @@ async def handle_start_game(sid, data):
                         to=player_sid,
                     )
 
+            delay_sec = max(
+                0,
+                (
+                    datetime.fromisoformat(str(game_data["round_time"]))
+                    - datetime.now(timezone.utc)
+                ).total_seconds(),
+            )
+            schedule_drawing_timer(room_code, delay_sec)
             return ok(
                 message=response.get("message", "Game started successfully"),
                 data=game_data,
@@ -518,3 +530,47 @@ async def handle_drawing_event(sid, data):
         room=normalized_code,
         skip_sid=sid,
     )
+
+
+def schedule_drawing_timer(room_code: str, duration_sec: float):
+    old_task = room_timers.pop(room_code, None)
+    if old_task:
+        old_task.cancel()
+
+    async def on_drawing_ended():
+        with SessionLocal() as db:
+            from app.service.game_round_service import move_round_to_guessing
+
+            guess_ends_at = move_round_to_guessing(db, room_code)
+        if guess_ends_at:
+            await emit_to_room(
+                room_code,
+                "room.phase_changed",
+                {
+                    "room_code": room_code,
+                    "status": RoomStatus.GUESSING.value,
+                    "round_ends_at": guess_ends_at.isoformat(),
+                },
+            )
+
+    room_timers[room_code] = asyncio.create_task(
+        run_delay_timer(duration_sec, on_drawing_ended)
+    )
+
+
+@sio.on("drawing.final")
+async def drawing_submission(sid, data):
+    from app.service.round_player_service import submit_drawing
+
+    try:
+        with SessionLocal() as db:
+            await submit_drawing(db, sid, data)
+        return ok("Final drawing saved")
+    except ValidationError as e:
+        logger.warning(
+            "Validation failed on drawing.final from sid=%s: %s", sid, e.errors()
+        )
+        return fail("Invalid drawing data", e.errors())
+    except Exception as exc:
+        logger.error("Failed to save final drawing for sid=%s: %s", sid, exc)
+        return fail(str(exc))
