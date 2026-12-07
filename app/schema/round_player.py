@@ -1,7 +1,7 @@
 from enum import Enum
 from app.model.player import PlayerRole
-from pydantic import BaseModel, ConfigDict
-from typing import Any
+from pydantic import BaseModel, ConfigDict, Field
+
 
 class Tool(str, Enum):
     PEN = "pen"
@@ -15,8 +15,14 @@ class DrawingData(BaseModel):
     size: float
     tool: Tool
 
+
 class FinalDrawingRequest(BaseModel):
     strokes: list[DrawingData] = []
+
+
+class ProposeGuessRequest(BaseModel):
+    code: str | None = Field(default=None, max_length=10)
+    guess: str = Field(min_length=1, max_length=255)
 
 
 class CreateRoundPlayer(BaseModel):

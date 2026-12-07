@@ -1,7 +1,8 @@
+from app.service.player_service import get_player_by_id, get_player_by_sid
 from app.util.async_tasks import run_delay_timer
 import asyncio
 from app.schema.response import ApiResponse
-from app.schema.room import StartGameData, StartGameResponseData
+from app.schema.room import StartGameData, StartGameResponseData, BroadCastMessage
 import logging
 from datetime import datetime, timezone
 import socketio
@@ -532,6 +533,24 @@ async def handle_drawing_event(sid, data):
     )
 
 
+def schedule_guessing_timer(room_code: str, duration_sec: float):
+    old_task = room_timers.pop(room_code, None)
+    if old_task:
+        old_task.cancel()
+
+    async def on_guessing_ended():
+        with SessionLocal() as db:
+            from app.service.game_round_service import move_round_to_gallery
+
+            reveal_payload = move_round_to_gallery(db, room_code)
+        if reveal_payload:
+            await emit_to_room(room_code, "room.round_finished", reveal_payload)
+
+    room_timers[room_code] = asyncio.create_task(
+        run_delay_timer(duration_sec, on_guessing_ended)
+    )
+
+
 def schedule_drawing_timer(room_code: str, duration_sec: float):
     old_task = room_timers.pop(room_code, None)
     if old_task:
@@ -552,6 +571,9 @@ def schedule_drawing_timer(room_code: str, duration_sec: float):
                     "round_ends_at": guess_ends_at.isoformat(),
                 },
             )
+            from app.util.game_settings import GAME_GUESSING_TIME
+
+            schedule_guessing_timer(room_code, GAME_GUESSING_TIME / 1000)
 
     room_timers[room_code] = asyncio.create_task(
         run_delay_timer(duration_sec, on_drawing_ended)
@@ -573,4 +595,69 @@ async def drawing_submission(sid, data):
         return fail("Invalid drawing data", e.errors())
     except Exception as exc:
         logger.error("Failed to save final drawing for sid=%s: %s", sid, exc)
+        return fail(str(exc))
+
+
+@sio.on("room.chat_message")
+async def broadcast_chat_message(sid, data):
+    from app.service.player_service import get_player_by_sid
+
+    try:
+        request = BroadCastMessage.model_validate(data)
+        text = request.text.strip()
+        if not request.code or not text:
+            return fail("Room code and message text are required")
+
+        with SessionLocal() as db:
+            player = get_player_by_sid(db, sid)
+            if not player or player.room_code != request.code:
+                raise ValueError("Only a player in this room can send messages")
+
+        await enter_room_safe(sid, request.code)
+        await emit_to_room(
+            request.code,
+            "room.chat_message",
+            {
+                "id": request.id,
+                "player_id": player.player_id,
+                "name": player.name,
+                "text": text[:300],
+                "sent_at": int(datetime.now(timezone.utc).timestamp() * 1000),
+            },
+        )
+        return ok("Message sent")
+    except ValidationError as e:
+        logger.warning(
+            "Validation failed on room.chat_message from sid=%s: %s", sid, e.errors()
+        )
+        return fail("Invalid chat message", e.errors())
+    except Exception as exc:
+        logger.error("Failed to broadcast chat message for sid=%s: %s", sid, exc)
+        return fail(str(exc))
+
+
+@sio.on("round.propose_guess")
+async def handle_propose_guess(sid, data):
+    """Save a Guesser's proposed final guess and broadcast updated guesses."""
+    from app.service.round_player_service import propose_guess
+
+    try:
+        with SessionLocal() as db:
+            room_code, guesses = propose_guess(db, sid, data)
+
+        await emit_to_room(
+            room_code,
+            "round.guesses_updated",
+            {"room_code": room_code, "guesses": guesses},
+        )
+        return ok("Final guess submitted", {"guesses": guesses})
+    except ValidationError as e:
+        logger.warning(
+            "Validation failed on round.propose_guess from sid=%s: %s",
+            sid,
+            e.errors(),
+        )
+        return fail("Invalid guess payload", e.errors())
+    except Exception as exc:
+        logger.error("Failed to submit guess for sid=%s: %s", sid, exc)
         return fail(str(exc))

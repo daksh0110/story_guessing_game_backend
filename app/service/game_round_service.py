@@ -1,3 +1,4 @@
+from app.model.round_player import RoundPlayer
 from datetime import datetime, timezone, timedelta
 from app.util.game_settings import GAME_GUESSING_TIME, get_game_time
 from app.util.stories import pick_story_for_round
@@ -151,3 +152,58 @@ def move_round_to_guessing(db: Session, room_code: str) -> datetime | None:
     db.commit()
 
     return guess_ends_at
+
+
+def move_round_to_gallery(db: Session, room_code: str) -> dict | None:
+    """Move active GUESSING round to GALLERY and return reveal payload."""
+    room = db.query(Room).filter(Room.code == room_code.strip().upper()).first()
+    if not room or room.status != RoomStatus.GUESSING:
+        return None
+
+    latest_round = (
+        db.query(GameRound)
+        .filter(GameRound.room_id == room.id)
+        .order_by(GameRound.round_number.desc())
+        .first()
+    )
+    if not latest_round or latest_round.status != RoundStatus.GUESSING:
+        return None
+
+    latest_round.status = RoundStatus.GALLERY
+    room.status = RoomStatus.GALLERY
+    db.commit()
+
+    round_players = (
+        db.query(RoundPlayer, Player.name)
+        .join(Player, Player.id == RoundPlayer.player_id)
+        .filter(RoundPlayer.round_id == latest_round.id)
+        .all()
+    )
+
+    scenes: dict[str, str] = {}
+    drawings: dict[str, list] = {}
+    guesses: list[dict] = []
+
+    for rp, player_name in round_players:
+        if rp.role == PlayerRole.ARTISTS:
+            if rp.prompt:
+                scenes[str(rp.player_id)] = rp.prompt
+            if rp.drawing_data is not None:
+                drawings[str(rp.player_id)] = rp.drawing_data
+        elif rp.role == PlayerRole.GUESSERS and rp.guess:
+            guesses.append(
+                {
+                    "player_id": rp.player_id,
+                    "name": player_name,
+                    "guess": rp.guess,
+                }
+            )
+
+    return {
+        "room_code": room.code,
+        "status": RoomStatus.GALLERY.value,
+        "sentence": latest_round.sentence,
+        "scenes": scenes,
+        "drawings": drawings,
+        "guesses": guesses,
+    }

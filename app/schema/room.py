@@ -100,6 +100,12 @@ class StartGameData(BaseModel):
     round_time: datetime
     players_data: list[dict[str, PlayerRole | int | str | None]]
 
+
 class StartGameResponseData(BaseModel):
     game: StartGameData
     round_players: list[CreateRoundPlayer]
+
+
+class BroadCastMessage(RoomCodeMixin):
+    id: str | None = None
+    text: str
