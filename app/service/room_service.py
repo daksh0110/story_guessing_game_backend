@@ -312,19 +312,24 @@ def start_game(
     if not player_details.is_host:
         return fail("Only the host can start game")
 
+    room = get_room_by_code(db, code)
+    if not room:
+        return fail("Room not found")
+    if room.status not in (RoomStatus.LOBBY, RoomStatus.GALLERY):
+        return fail("The game has already started")
+
     all_players = (
         db.query(Player).filter(Player.room_id == player_details.room_id).all()
     )
-    for player in all_players:
-        if player.ready == False:
-            return fail(f"Player :{player.name} is not ready")
+    if room.status == RoomStatus.LOBBY:
+        for player in all_players:
+            if not player.ready:
+                return fail(f"Player :{player.name} is not ready")
+
     has_artist = any(p.role == PlayerRole.ARTISTS for p in all_players)
     has_guesser = any(p.role == PlayerRole.GUESSERS for p in all_players)
     if not has_artist or not has_guesser:
         return fail("Need at least one Drawer and one Guesser")
-    room = get_room_by_code(db, code)
-    if room.status != RoomStatus.LOBBY:
-        return fail("The game has already started")
 
     if len(all_players) < 2:
         return fail("Need at least 2 players to start")
@@ -338,11 +343,14 @@ def start_game(
         ),
     )
 
+    player_by_id = {p.id: p for p in all_players}
+    for rp in created_players:
+        if rp.player_id in player_by_id:
+            player_by_id[rp.player_id].role = rp.role
+
     room.status = RoomStatus.DRAWING
     db.commit()
     db.refresh(room)
-
-    player_by_id = {p.id: p for p in all_players}
     player_data = [
         {
             "id": rp.player_id,
