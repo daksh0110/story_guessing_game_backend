@@ -95,14 +95,14 @@ async def associate_socket_endpoint(
 
     if room_code:
         await enter_room_safe(data.socket_id, room_code)
-        await emit_to_room(
-            room_code,
-            "room.player_joined",
-            {
-                "player": PlayerData.model_validate(updated).model_dump(mode="json"),
-                "room_code": room_code,
-            },
-        )
+        # await emit_to_room(
+        #     room_code,
+        #     "room.player_joined",
+        #     {
+        #         "player": PlayerData.model_validate(updated).model_dump(mode="json"),
+        #         "room_code": room_code,
+        #     },
+        # )
 
     return ApiResponse[PlayerData](
         success=True,

@@ -131,15 +131,15 @@ async def handle_room_join(sid, data):
                 "Failed to associate player_id %s with sid %s: %s", player_id, sid, exc
             )
 
-    if updated_player:
-        await emit_to_room(
-            room_code,
-            "room.player_joined",
-            {
-                "player": updated_player,
-                "room_code": room_code,
-            },
-        )
+    # if updated_player:
+    #     await emit_to_room(
+    #         room_code,
+    #         "room.player_joined",
+    #         {
+    #             "player": updated_player,
+    #             "room_code": room_code,
+    #         },
+    #     )
 
     return {
         "success": True,
@@ -184,6 +184,12 @@ async def handle_player_associate(sid, data):
 
 @sio.on("room.set_role")
 async def handle_set_role(sid, data):
+    logger.info(
+    "PLAYER ROLE CHANGED: sid=%s, player_id=%s, role=%s",
+    sid,
+    player_id,
+    role,
+)
     """Update a player's role (artists / guessers) and broadcast to the room."""
     logger.info("room.set_role received from sid=%s with data=%s", sid, data)
     if not isinstance(data, dict):
@@ -232,6 +238,12 @@ async def handle_set_role(sid, data):
 
 @sio.on("room.set_ready")
 async def handle_set_ready(sid, data):
+    logger.info(
+    "PLAYER READY CHANGED: sid=%s, player_id=%s, ready=%s",
+    sid,
+    player_id,
+    ready,
+)
     """Update a player's ready state and broadcast to the room."""
     logger.info("room.set_ready received from sid=%s with data=%s", sid, data)
     if not isinstance(data, dict):
