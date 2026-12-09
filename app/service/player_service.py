@@ -5,6 +5,7 @@ from app.model.room import Room
 
 from app.schema.player import PlayerDetailsBySID
 
+
 def create_player(db: Session, player: Player) -> Player:
     """Create and return a player."""
     try:
@@ -68,15 +69,16 @@ def disconnect_player_by_sid(
         db.rollback()
         raise
 
+
 def get_player_by_sid(
-        db:Session,
-        socket_id: str,
-) -> PlayerDetailsBySID |None:
-    '''get player by socket id '''
+    db: Session,
+    socket_id: str,
+) -> PlayerDetailsBySID | None:
+    """get player by socket id"""
     player = db.query(Player).filter(Player.sid == socket_id).first()
     if not player:
         return None
-    room =db.query(Room).filter(Room.id ==player.room_id).first()
+    room = db.query(Room).filter(Room.id == player.room_id).first()
     if not room:
         return None
     return PlayerDetailsBySID(
@@ -86,7 +88,6 @@ def get_player_by_sid(
         is_host=player.is_host,
         name=player.name,
         ready=player.ready,
-        role=player.role
+        role=player.role,
+        player_id=player.id,
     )
-
-    

@@ -1,7 +1,24 @@
+from app.schema.round_player import CreateRoundPlayer
+from app.model.round_player import RoundPlayer
+from datetime import datetime
 from enum import Enum
-from pydantic import BaseModel, Field,field_validator
+from pydantic import BaseModel, Field, field_validator
 from app.schema.player import PlayerData
 from app.model.player import PlayerRole
+from app.model.room import RoomStatus
+
+
+class RoomCodeMixin(BaseModel):
+    code: str | None = Field(default=None, max_length=10)
+
+    @field_validator("code")
+    @classmethod
+    def clean_code(cls, v: str | None) -> str | None:
+        if v is not None:
+            v = v.strip().upper()
+            if not v:
+                raise ValueError("Room code cannot be empty")
+        return v
 
 
 class RoomCategory(str, Enum):
@@ -43,7 +60,6 @@ class JoinRoomRequest(BaseModel):
     role: PlayerRole | None = None
 
 
-
 class LeaveRoomRequest(BaseModel):
     player_id: int
 
@@ -72,3 +88,24 @@ class RoomData(BaseModel):
     configuration: RoomConfiguration
     players: list[PlayerData] = []
     current_player: PlayerData | None = None
+
+
+class startGame(RoomCodeMixin):
+    pass
+
+
+class StartGameData(BaseModel):
+    room_code: str
+    status: RoomStatus
+    round_time: datetime
+    players_data: list[dict[str, PlayerRole | int | str | None]]
+
+
+class StartGameResponseData(BaseModel):
+    game: StartGameData
+    round_players: list[CreateRoundPlayer]
+
+
+class BroadCastMessage(RoomCodeMixin):
+    id: str | None = None
+    text: str

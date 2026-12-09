@@ -1,5 +1,8 @@
-from sqlalchemy import ForeignKey, String, UniqueConstraint
+from app.model.player import PlayerRole
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import ForeignKey, String, UniqueConstraint, Enum as SQLEnum, Integer
 from sqlalchemy.orm import Mapped, mapped_column
+from typing import Any
 
 from app.db.database import Base
 
@@ -27,7 +30,21 @@ class RoundPlayer(Base):
         nullable=False,
     )
 
-    role: Mapped[str] = mapped_column(
-        String(20),
+    role: Mapped[PlayerRole] = mapped_column(
+        SQLEnum(PlayerRole, native_enum=False, length=20),
         nullable=False,
     )
+
+    prompt: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    drawing_data: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+    )
+
+    guess: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    voted_for_player_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
