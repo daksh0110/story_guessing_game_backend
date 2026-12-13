@@ -1,8 +1,17 @@
-from app.service.player_service import get_player_by_id, get_player_by_sid
+from app.service.player_service import (
+    clear_sid_from_other_players,
+    get_player_by_id,
+    get_player_by_sid,
+)
 from app.util.async_tasks import run_delay_timer
 import asyncio
 from app.schema.response import ApiResponse
-from app.schema.room import StartGameData, StartGameResponseData, BroadCastMessage
+from app.schema.room import (
+    BroadCastMessage,
+    ChatScope,
+    StartGameData,
+    StartGameResponseData,
+)
 import logging
 from datetime import datetime, timezone
 import socketio
@@ -113,6 +122,7 @@ async def handle_room_join(sid, data):
             with SessionLocal() as db:
                 player = db.query(Player).filter(Player.id == player_id).first()
                 if player:
+                    clear_sid_from_other_players(db, sid, keep_player_id=player.id)
                     player.sid = sid
                     player.connected = True
                     player.disconnected_at = None
@@ -152,6 +162,7 @@ async def handle_player_associate(sid, data):
             if not player:
                 return {"success": False, "message": "Player not found"}
 
+            clear_sid_from_other_players(db, sid, keep_player_id=player.id)
             player.sid = sid
             player.connected = True
             player.disconnected_at = None
@@ -353,6 +364,7 @@ async def handle_room_sync(sid, data):
             if player_id:
                 player = db.query(Player).filter(Player.id == player_id).first()
                 if player:
+                    clear_sid_from_other_players(db, sid, keep_player_id=player.id)
                     player.sid = sid
                     player.connected = True
                     player.disconnected_at = None
@@ -405,6 +417,10 @@ async def handle_room_leave(sid, data):
         try:
             with SessionLocal() as db:
                 room, player, remaining = leave_room(db, room_code, int(player_id))
+                if not room:
+                    old_task = room_timers.pop(room_code, None)
+                    if old_task and not old_task.done():
+                        old_task.cancel()
                 if player:
                     remaining_schemas = []
                     if room:
@@ -663,11 +679,12 @@ async def broadcast_chat_message(sid, data):
                 raise ValueError("Only a player in this room can send messages")
 
             room = db.query(Room).filter(Room.id == player.room_id).first()
-            is_team_scoped = bool(
+            is_active_round = bool(
                 room
                 and room.status
                 in (RoomStatus.PLANNING, RoomStatus.DRAWING, RoomStatus.GUESSING)
             )
+            is_team_scoped = is_active_round and request.scope == ChatScope.TEAM
             teammate_sids: list[str] = []
             if is_team_scoped:
                 teammates = (
@@ -686,7 +703,7 @@ async def broadcast_chat_message(sid, data):
             "player_id": player.player_id,
             "name": player.name,
             "text": text[:300],
-            "scope": "team" if is_team_scoped else "room",
+            "scope": ChatScope.TEAM.value if is_team_scoped else ChatScope.ROOM.value,
             "sent_at": int(datetime.now(timezone.utc).timestamp() * 1000),
         }
 
@@ -714,13 +731,26 @@ async def handle_propose_guess(sid, data):
 
     try:
         with SessionLocal() as db:
-            room_code, guesses = propose_guess(db, sid, data)
+            room_code, guesses, all_submitted = propose_guess(db, sid, data)
 
         await emit_to_room(
             room_code,
             "round.guesses_updated",
             {"room_code": room_code, "guesses": guesses},
         )
+
+        if all_submitted:
+            old_task = room_timers.pop(room_code, None)
+            if old_task and not old_task.done():
+                old_task.cancel()
+
+            with SessionLocal() as db:
+                from app.service.game_round_service import move_round_to_gallery
+
+                reveal_payload = move_round_to_gallery(db, room_code)
+            if reveal_payload:
+                await emit_to_room(room_code, "room.round_finished", reveal_payload)
+
         return ok("Final guess submitted", {"guesses": guesses})
     except ValidationError as e:
         logger.warning(
