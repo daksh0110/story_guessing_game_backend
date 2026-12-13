@@ -348,7 +348,7 @@ def start_game(
         if rp.player_id in player_by_id:
             player_by_id[rp.player_id].role = rp.role
 
-    room.status = RoomStatus.DRAWING
+    room.status = RoomStatus.PLANNING
     db.commit()
     db.refresh(room)
     player_data = [
@@ -363,7 +363,7 @@ def start_game(
 
     response_data = room_schema.StartGameData(
         room_code=code,
-        status=RoomStatus.DRAWING,
+        status=RoomStatus.PLANNING,
         round_time=game_round.round_ends_at,
         players_data=player_data,
     )

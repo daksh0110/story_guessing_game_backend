@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 class RoomStatus(str, Enum):
     LOBBY = "lobby"
+    PLANNING = "planning"
     DRAWING = "drawing"
     GALLERY = "gallery"
     GUESSING = "guessing"

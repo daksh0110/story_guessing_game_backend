@@ -10,6 +10,7 @@ from app.util.socketio import sio
 from app.router.health import router as health_router
 from app.router.room import router as room_router
 from app.router.players import router as players_router
+from app.router.test_ai import router as test_ai_router
 from app.exception_handlers import (
     http_exception_handler,
     validation_exception_handler,
@@ -57,6 +58,7 @@ fastapi_app.add_exception_handler(
 fastapi_app.include_router(health_router)
 fastapi_app.include_router(room_router)
 fastapi_app.include_router(players_router)
+fastapi_app.include_router(test_ai_router)
 
 
 @fastapi_app.get("/")

@@ -1,6 +1,6 @@
 from app.model.round_player import RoundPlayer
 from datetime import datetime, timezone, timedelta
-from app.util.game_settings import GAME_GUESSING_TIME, get_game_time
+from app.util.game_settings import GAME_GUESSING_TIME, GAME_PLANNING_TIME, get_game_time
 from app.util.stories import pick_story_for_round
 from app.model.player import Player, PlayerRole
 from app.schema.room import RoomConfiguration
@@ -11,6 +11,7 @@ from sqlalchemy import func
 from app.model.game_round import GameRound, RoundStatus
 from app.schema.game_round import CreateGameRound
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 
 def fetch_current_round(db: Session, round_id: int):
@@ -50,7 +51,7 @@ def create_game_round(db: Session, data: CreateGameRound):
     game_round_document = GameRound(
         room_id=request.room_id,
         round_number=round_no,
-        status=RoundStatus.DRAWING,
+        status=RoundStatus.PLANNING,
         sentence=request.sentence,
         round_ends_at=request.round_ends_at,
     )
@@ -75,15 +76,10 @@ def start_round(db: Session, round_details: CreateGameRound):
             raise ValueError("Room does not exist")
         room_config = RoomConfiguration.model_validate(room.configuration)
         room_category = room_config.category
-        players = db.query(Player).filter(Player.room_id == round_details.room_id).all()
-        drawers = [p for p in players if p.role == PlayerRole.ARTISTS]
-        sentence, prompts = pick_story_for_round(
-            category=room_category, num_artists=len(drawers)
+        round_ends_at = datetime.now(timezone.utc) + timedelta(
+            milliseconds=GAME_PLANNING_TIME
         )
-        round_ends_at = datetime.now(timezone.utc) + get_game_time(
-            difficulty=room_config.difficulty
-        )
-        round_details.sentence = sentence
+        round_details.sentence = ""
         round_details.round_ends_at = round_ends_at
         game_round = create_game_round(db=db, data=round_details)
 
@@ -108,13 +104,12 @@ def start_round(db: Session, round_details: CreateGameRound):
         )
         drawers_details = [p for p in player_details if p.role == PlayerRole.ARTISTS]
 
-        sentence, prompts = pick_story_for_round(
+        sentence = pick_story_for_round(
             category=room_category,
-            num_artists=len(drawers_details),
         )
         game_round.sentence = sentence
-        for drawer, drawer_prompt in zip(drawers_details, prompts):
-            drawer.prompt = drawer_prompt
+        for drawer in drawers_details:
+            drawer.prompt = sentence
 
         created_players = []
         for p in player_details:
@@ -126,6 +121,33 @@ def start_round(db: Session, round_details: CreateGameRound):
     except Exception:
         db.rollback()
         raise
+
+
+def move_round_to_drawing(db: Session, room_code: str) -> datetime | None:
+    """Move active PLANNING round to DRAWING and return draw_ends_at."""
+    room = db.query(Room).filter(Room.code == room_code.strip().upper()).first()
+    if not room or room.status != RoomStatus.PLANNING:
+        return None
+
+    latest_round = (
+        db.query(GameRound)
+        .filter(GameRound.room_id == room.id)
+        .order_by(GameRound.round_number.desc())
+        .first()
+    )
+    if not latest_round or latest_round.status != RoundStatus.PLANNING:
+        return None
+
+    room_config = RoomConfiguration.model_validate(room.configuration)
+    draw_ends_at = datetime.now(timezone.utc) + get_game_time(
+        difficulty=room_config.difficulty
+    )
+    latest_round.status = RoundStatus.DRAWING
+    latest_round.round_ends_at = draw_ends_at
+    room.status = RoomStatus.DRAWING
+    db.commit()
+
+    return draw_ends_at
 
 
 def move_round_to_guessing(db: Session, room_code: str) -> datetime | None:
@@ -190,14 +212,65 @@ def move_round_to_gallery(db: Session, room_code: str) -> dict | None:
                 scenes[str(rp.player_id)] = rp.prompt
             if rp.drawing_data is not None:
                 drawings[str(rp.player_id)] = rp.drawing_data
-        elif rp.role == PlayerRole.GUESSERS and rp.guess:
+        elif rp.role == PlayerRole.GUESSERS:
             guesses.append(
                 {
                     "player_id": rp.player_id,
                     "name": player_name,
-                    "guess": rp.guess,
+                    "guess": rp.guess or "",
+                    "score": 0,
                 }
             )
+
+    submitted_guesses = [g for g in guesses if g["guess"].strip()]
+    if submitted_guesses:
+        from app.schema.sentence import EmbedData, GuessData
+        from app.service.sentence_transformer_service import generate_guessing_score
+
+        scored_items = generate_guessing_score(
+            EmbedData(
+                sentence=latest_round.sentence,
+                guess_data=[
+                    GuessData(player_id=g["player_id"], guess=g["guess"])
+                    for g in submitted_guesses
+                ],
+            )
+        )
+        score_by_id = {
+            item.player_id: int(round(item.guess_score or 0))
+            for item in scored_items
+        }
+        for g in guesses:
+            g["score"] = score_by_id.get(g["player_id"], 0)
+
+    team_score = (
+        int(round(sum(g["score"] for g in guesses) / len(guesses)))
+        if guesses
+        else 0
+    )
+
+    # Persist cumulative player scores (awarded to Guessers) & round history in room.configuration
+    config = dict(room.configuration or {})
+    player_scores: dict[str, int] = dict(config.get("player_scores", {}))
+    for g in guesses:
+        pid_key = str(g["player_id"])
+        player_scores[pid_key] = int(player_scores.get(pid_key, 0)) + team_score
+
+    round_history: list[dict] = list(config.get("round_history", []))
+    if not any(r.get("round_number") == latest_round.round_number for r in round_history):
+        round_history.append(
+            {
+                "round_number": latest_round.round_number,
+                "sentence": latest_round.sentence,
+                "team_score": team_score,
+            }
+        )
+
+    config["player_scores"] = player_scores
+    config["round_history"] = round_history
+    room.configuration = config
+    flag_modified(room, "configuration")
+    db.commit()
 
     return {
         "room_code": room.code,
@@ -206,4 +279,7 @@ def move_round_to_gallery(db: Session, room_code: str) -> dict | None:
         "scenes": scenes,
         "drawings": drawings,
         "guesses": guesses,
+        "team_score": team_score,
+        "player_scores": player_scores,
+        "round_history": round_history,
     }
