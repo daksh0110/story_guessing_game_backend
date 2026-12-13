@@ -6,6 +6,7 @@ from app.db.database import Base
 
 class RoundStatus(str, Enum):
     WAITING = "waiting" 
+    PLANNING = "planning"
     DRAWING = "drawing" 
     GUESSING = "guessing" 
     GALLERY = "gallery" 

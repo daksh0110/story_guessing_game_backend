@@ -131,16 +131,6 @@ async def handle_room_join(sid, data):
                 "Failed to associate player_id %s with sid %s: %s", player_id, sid, exc
             )
 
-    if updated_player:
-        await emit_to_room(
-            room_code,
-            "room.player_joined",
-            {
-                "player": updated_player,
-                "room_code": room_code,
-            },
-        )
-
     return {
         "success": True,
         "sid": sid,
@@ -503,7 +493,7 @@ async def handle_start_game(sid, data):
                     - datetime.now(timezone.utc)
                 ).total_seconds(),
             )
-            schedule_drawing_timer(room_code, delay_sec)
+            schedule_planning_timer(room_code, delay_sec)
             return ok(
                 message=response.get("message", "Game started successfully"),
                 data=game_data,
@@ -539,6 +529,34 @@ def schedule_guessing_timer(room_code: str, duration_sec: float):
         old_task.cancel()
 
     async def on_guessing_ended():
+        from app.model.game_round import GameRound, RoundStatus
+        from app.model.round_player import RoundPlayer
+
+        with SessionLocal() as db:
+            pending_rows = (
+                db.query(Player.sid)
+                .join(RoundPlayer, RoundPlayer.player_id == Player.id)
+                .join(GameRound, GameRound.id == RoundPlayer.round_id)
+                .join(Room, Room.id == GameRound.room_id)
+                .filter(
+                    Room.code == room_code,
+                    GameRound.status == RoundStatus.GUESSING,
+                    RoundPlayer.role == PlayerRole.GUESSERS,
+                    RoundPlayer.guess.is_(None),
+                )
+                .all()
+            )
+            pending_sids = [row[0] for row in pending_rows if row[0]]
+
+        if pending_sids:
+            for player_sid in pending_sids:
+                await sio.emit(
+                    "round.request_final_guess",
+                    {"room_code": room_code},
+                    to=player_sid,
+                )
+            await asyncio.sleep(1.5)
+
         with SessionLocal() as db:
             from app.service.game_round_service import move_round_to_gallery
 
@@ -548,6 +566,37 @@ def schedule_guessing_timer(room_code: str, duration_sec: float):
 
     room_timers[room_code] = asyncio.create_task(
         run_delay_timer(duration_sec, on_guessing_ended)
+    )
+
+
+def schedule_planning_timer(room_code: str, duration_sec: float):
+    old_task = room_timers.pop(room_code, None)
+    if old_task:
+        old_task.cancel()
+
+    async def on_planning_ended():
+        with SessionLocal() as db:
+            from app.service.game_round_service import move_round_to_drawing
+
+            draw_ends_at = move_round_to_drawing(db, room_code)
+        if draw_ends_at:
+            await emit_to_room(
+                room_code,
+                "room.phase_changed",
+                {
+                    "room_code": room_code,
+                    "status": RoomStatus.DRAWING.value,
+                    "round_ends_at": draw_ends_at.isoformat(),
+                },
+            )
+            delay_sec = max(
+                0,
+                (draw_ends_at - datetime.now(timezone.utc)).total_seconds(),
+            )
+            schedule_drawing_timer(room_code, delay_sec)
+
+    room_timers[room_code] = asyncio.create_task(
+        run_delay_timer(duration_sec, on_planning_ended)
     )
 
 
@@ -613,18 +662,40 @@ async def broadcast_chat_message(sid, data):
             if not player or player.room_code != request.code:
                 raise ValueError("Only a player in this room can send messages")
 
+            room = db.query(Room).filter(Room.id == player.room_id).first()
+            is_team_scoped = bool(
+                room
+                and room.status
+                in (RoomStatus.PLANNING, RoomStatus.DRAWING, RoomStatus.GUESSING)
+            )
+            teammate_sids: list[str] = []
+            if is_team_scoped:
+                teammates = (
+                    db.query(Player.sid)
+                    .filter(
+                        Player.room_id == player.room_id,
+                        Player.role == player.role,
+                    )
+                    .all()
+                )
+                teammate_sids = [row[0] for row in teammates if row[0]]
+
         await enter_room_safe(sid, request.code)
-        await emit_to_room(
-            request.code,
-            "room.chat_message",
-            {
-                "id": request.id,
-                "player_id": player.player_id,
-                "name": player.name,
-                "text": text[:300],
-                "sent_at": int(datetime.now(timezone.utc).timestamp() * 1000),
-            },
-        )
+        payload = {
+            "id": request.id,
+            "player_id": player.player_id,
+            "name": player.name,
+            "text": text[:300],
+            "scope": "team" if is_team_scoped else "room",
+            "sent_at": int(datetime.now(timezone.utc).timestamp() * 1000),
+        }
+
+        if is_team_scoped:
+            for target_sid in teammate_sids:
+                await sio.emit("room.chat_message", payload, to=target_sid)
+        else:
+            await emit_to_room(request.code, "room.chat_message", payload)
+
         return ok("Message sent")
     except ValidationError as e:
         logger.warning(
