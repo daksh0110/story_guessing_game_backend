@@ -5,7 +5,7 @@ GAME_START_COUNTDOWN_MS = 5000
 GAME_PLANNING_TIME = 25000
 
 GAME_TIME_MS: dict[RoomDifficulty, int] = {
-    RoomDifficulty.EASY: 1800000,
+    RoomDifficulty.EASY: 180000,
     RoomDifficulty.MEDIUM: 150000,
     RoomDifficulty.HARD: 120000,
 }

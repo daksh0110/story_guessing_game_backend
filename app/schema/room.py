@@ -106,6 +106,12 @@ class StartGameResponseData(BaseModel):
     round_players: list[CreateRoundPlayer]
 
 
+class ChatScope(str, Enum):
+    TEAM = "team"
+    ROOM = "room"
+
+
 class BroadCastMessage(RoomCodeMixin):
     id: str | None = None
     text: str
+    scope: ChatScope = ChatScope.TEAM

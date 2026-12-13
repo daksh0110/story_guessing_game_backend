@@ -124,7 +124,7 @@ async def submit_drawing(db: Session, sid: str, data: FinalDrawingRequest):
 
 def propose_guess(
     db: Session, sid: str, data: dict
-) -> tuple[str, list[dict[str, int | str]]]:
+) -> tuple[str, list[dict[str, int | str]], bool]:
     """Save a Guesser's proposed final guess for the active GUESSING round."""
     request = ProposeGuessRequest.model_validate(data)
     guess_text = request.guess.strip()
@@ -168,4 +168,13 @@ def propose_guess(
         for rp, name in all_guessers
         if rp.guess
     ]
-    return player_details.room_code, guesses_list
+    total_guessers = (
+        db.query(RoundPlayer)
+        .filter(
+            RoundPlayer.round_id == latest_round.id,
+            RoundPlayer.role == PlayerRole.GUESSERS,
+        )
+        .count()
+    )
+    all_submitted = total_guessers > 0 and len(guesses_list) >= total_guessers
+    return player_details.room_code, guesses_list, all_submitted

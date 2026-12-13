@@ -13,7 +13,7 @@ from app.model.room import Room, RoomStatus
 from app.model.player import Player, PlayerRole
 import app.schema.room as room_schema
 from app.schema.player import PlayerData
-from app.service.player_service import get_player_by_sid
+from app.service.player_service import clear_sid_from_other_players, get_player_by_sid
 from app.schema.response import ok, fail, ApiResponse
 from app.util.game_settings import get_game_time
 from typing import cast
@@ -72,6 +72,7 @@ def create_room(
     try:
         db.add(room)
         db.flush()
+        clear_sid_from_other_players(db, room_data.socket_id)
         assigned_role = normalize_role(room_data.role, PlayerRole.ARTISTS)
         host = Player(
             name=room_data.player_name,
@@ -129,6 +130,7 @@ def join_room(
                 if artist_count <= guesser_count
                 else PlayerRole.GUESSERS
             )
+        clear_sid_from_other_players(db, data.socket_id)
         player = Player(
             name=data.player_name,
             room_id=room.id,

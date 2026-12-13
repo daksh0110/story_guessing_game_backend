@@ -28,6 +28,20 @@ def get_players_by_room(db: Session, room_id: int) -> list[Player]:
     return db.query(Player).filter(Player.room_id == room_id).all()
 
 
+def clear_sid_from_other_players(
+    db: Session,
+    socket_id: str | None,
+    keep_player_id: int | None = None,
+) -> None:
+    """Detach a socket ID from any previous player rows before binding it."""
+    if not socket_id:
+        return
+    query = db.query(Player).filter(Player.sid == socket_id)
+    if keep_player_id is not None:
+        query = query.filter(Player.id != keep_player_id)
+    query.update({Player.sid: None}, synchronize_session=False)
+
+
 def update_player_socket(
     db: Session,
     player_id: int,
@@ -39,6 +53,7 @@ def update_player_socket(
         return None
 
     try:
+        clear_sid_from_other_players(db, socket_id, keep_player_id=player.id)
         player.sid = socket_id
         player.connected = True
         player.disconnected_at = None
@@ -75,7 +90,12 @@ def get_player_by_sid(
     socket_id: str,
 ) -> PlayerDetailsBySID | None:
     """get player by socket id"""
-    player = db.query(Player).filter(Player.sid == socket_id).first()
+    player = (
+        db.query(Player)
+        .filter(Player.sid == socket_id)
+        .order_by(Player.id.desc())
+        .first()
+    )
     if not player:
         return None
     room = db.query(Room).filter(Room.id == player.room_id).first()
