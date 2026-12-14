@@ -103,9 +103,24 @@ def start_round(db: Session, round_details: CreateGameRound):
             previous_round_id=previous_round.id if previous_round else None,
         )
         drawers_details = [p for p in player_details if p.role == PlayerRole.ARTISTS]
+        used_sentences = {
+            row[0]
+            for row in (
+                db.query(GameRound.sentence)
+                .filter(
+                    GameRound.room_id == room.id,
+                    GameRound.id != game_round.id,
+                    GameRound.sentence.isnot(None),
+                )
+                .all()
+            )
+            if row[0]
+        }
 
         sentence = pick_story_for_round(
             category=room_category,
+            artist_count=len(drawers_details),
+            used_sentences=used_sentences,
         )
         game_round.sentence = sentence
         for drawer in drawers_details:
